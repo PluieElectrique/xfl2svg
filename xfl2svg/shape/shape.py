@@ -36,9 +36,10 @@ def xfl_domshape_to_svg(domshape, mask=False):
     stroke_styles = {}
     for style in domshape.iterfind(".//{*}StrokeStyle"):
         # TODO: Figure out how strokes are supposed to behave in masks
-        if mask:
-            warnings.warn("Strokes in masks are not supported")
-        stroke_styles[style.get("index")] = parse_stroke_style(style[0])
+        st = parse_stroke_style(style[0])
+        if mask and "stroke" in st and st["stroke"] != "none":
+            st["stroke"] = "#FFFFFF"
+        stroke_styles[style.get("index")] = st
 
     filled_paths, stroked_paths = xfl_edge_to_svg_path(
         domshape.find("{*}edges"), fill_styles, stroke_styles
