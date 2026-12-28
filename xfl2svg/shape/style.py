@@ -3,7 +3,7 @@
 import xml.etree.ElementTree as ET
 import warnings
 
-from xfl2svg.shape.gradient import LinearGradient
+from xfl2svg.shape.gradient import LinearGradient, RadialGradient
 from xfl2svg.util import check_known_attrib
 
 
@@ -29,7 +29,7 @@ def parse_solid_color(style):
     return style.get("color", "#000000"), style.get("alpha")
 
 
-def parse_fill_style(style):
+def parse_fill_style(style, xfl_reader=None):
     """Parse an XFL <FillStyle> element.
 
     Returns a tuple:
@@ -46,8 +46,32 @@ def parse_fill_style(style):
         attrib["fill"] = f"url(#{gradient.id})"
         extra_defs[gradient.id] = gradient.to_svg()
     elif style.tag.endswith("RadialGradient"):
-        # TODO: Support RadialGradient
-        warnings.warn("RadialGradient is not supported yet")
+        gradient = RadialGradient.from_xfl(style)
+        attrib["fill"] = f"url(#{gradient.id})"
+        extra_defs[gradient.id] = gradient.to_svg()
+    elif style.tag.endswith("BitmapFill"):
+        import xfl2svg.svg_renderer as _sr
+        from xfl2svg.util import get_matrix
+        HREF = _sr.HREF
+        xr = xfl_reader
+        bpath = style.get("bitmapPath")
+        res = _sr._decode_xfl_bitmap(xr.xfl, xr.document, bpath) if (xr and bpath) else None
+        if res is not None:
+            mime, b64, w, h = res
+            a, b, c, d, tx, ty = map(float, get_matrix(style))
+            # Flash BitmapFill matrices are in twips (1/20 px)
+            a, b, c, d = a / 20.0, b / 20.0, c / 20.0, d / 20.0
+            pat_id = f"Pat_{hash((bpath, a, b, c, d, tx, ty)) & 0xFFFF_FFFF:08x}"
+            pat = ET.Element("pattern", {
+                "id": pat_id,
+                "patternUnits": "userSpaceOnUse",
+                "width": str(w),
+                "height": str(h),
+                "patternTransform": f"matrix({a} {b} {c} {d} {tx} {ty})",
+            })
+            ET.SubElement(pat, "image", {HREF: f"data:{mime};base64,{b64}", "width": str(w), "height": str(h)})
+            attrib["fill"] = f"url(#{pat_id})"
+            extra_defs[pat_id] = pat
     else:
         warnings.warn(f"Unknown fill style: {xml_str(style)}")
 

@@ -1,4 +1,56 @@
-"""Render SVGs from XFL."""
+
+import struct as _struct, zlib as _zlib, base64 as _b64
+
+import struct as _struct, zlib as _zlib, base64 as _b64
+
+def _decode_xfl_bitmap(xfl_obj, doc_root, lib_name):
+    z_file = next(v for v in vars(xfl_obj).values() if hasattr(v, "read"))
+    if not hasattr(z_file, "_bmp_cache"):
+        z_file._bmp_cache = {}
+        for el in doc_root.iter():
+            if el.tag.endswith("DOMBitmapItem"):
+                nm = el.attrib.get("name")
+                hr = el.attrib.get("bitmapDataHRef")
+                if nm and hr:
+                    z_file._bmp_cache[nm] = hr
+    hr = z_file._bmp_cache.get(lib_name)
+    if not hr:
+        return None
+    data = z_file.read(f"bin/{hr}")
+    if data[:3] == bytes([0xFF, 0xD8, 0xFF]):
+        w = h = 512
+        i = 2
+        while i < len(data) - 9:
+            if data[i] == 0xFF and data[i+1] in (0xC0, 0xC1, 0xC2):
+                h, w = _struct.unpack(">HH", data[i+5:i+9])
+                break
+            if data[i] == 0xFF and data[i+1] != 0xFF:
+                seg_len = _struct.unpack(">H", data[i+2:i+4])[0]
+                i += 2 + seg_len
+            else:
+                i += 1
+        return "image/jpeg", _b64.b64encode(data).decode(), w, h
+    stride, w, h = _struct.unpack_from("<HHH", data, 2)
+    payload = data[26:]
+    try:
+        raw = _zlib.decompress(payload)
+    except Exception:
+        raw = payload
+    rows = []
+    for y in range(h):
+        row = bytearray(raw[y * stride : y * stride + w * 4])
+        for x in range(0, w * 4, 4):
+            a, r, g, b = row[x], row[x+1], row[x+2], row[x+3]
+            if a and a < 255:
+                r, g, b = min(255, int(r*255/a)), min(255, int(g*255/a)), min(255, int(b*255/a))
+            row[x], row[x+1], row[x+2], row[x+3] = r, g, b, a
+        rows.append(bytes([0]) + bytes(row))
+    def chunk(tag, d):
+        return _struct.pack(">I", len(d)) + tag + d + _struct.pack(">I", _zlib.crc32(tag + d) & 0xffffffff)
+    ihdr = _struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    sig = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    png = sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", _zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b"")
+    return "image/png", _b64.b64encode(png).decode(), w, h
 
 from copy import deepcopy
 from functools import lru_cache
@@ -218,13 +270,34 @@ class SvgRenderer:
         while not frame[elements_idx].tag.endswith("elements"):
             elements_idx -= 1
 
+        frame_ce = color_effect
+        if not inside_mask:
+            fc = frame.find("{*}frameColor")
+            if fc is not None and len(fc):
+                frame_ce = frame_ce @ ColorEffect.from_xfl(fc[0])
+        ff = frame.find("{*}frameFilters") if not inside_mask else None
+        blur_filter_id = None
+        if ff is not None:
+            bf = next((el for el in ff if el.tag.endswith("BlurFilter")), None)
+            if bf is not None:
+                bx = float(bf.get("blurX", 0)) / 2.0
+                by = float(bf.get("blurY", 0)) / 2.0
+                if bx > 0 or by > 0:
+                    blur_filter_id = f"Blur_{str(bx).replace(".", "_")}_{str(by).replace(".", "_")}"
+                    f_el = ET.Element("filter", {"id": blur_filter_id, "x": "-50%", "y": "-50%", "width": "200%", "height": "200%"})
+                    ET.SubElement(f_el, "feGaussianBlur", {"stdDeviation": f"{bx} {by}"})
+                    defs[blur_filter_id] = f_el
         for element_idx, element in enumerate(frame[elements_idx]):
             d, b = self._render_element(
-                element, f"{id}_{element_idx}", frame_offset, color_effect, inside_mask
+                element, f"{id}_{element_idx}", frame_offset, frame_ce, inside_mask
             )
             defs.update(d)
             body.extend(b)
 
+        if blur_filter_id is not None and body:
+            g_blur = ET.Element("g", {"filter": f"url(#{blur_filter_id})"})
+            g_blur.extend(body)
+            body = [g_blur]
         return defs, body
 
     def _render_element(self, element, id, frame_offset, color_effect, inside_mask):
@@ -261,6 +334,18 @@ class SvgRenderer:
             )
         elif element.tag.endswith("DOMShape"):
             defs, body = self._handle_domshape(element, id, color_effect, inside_mask)
+        elif element.tag.endswith("DOMBitmapInstance"):
+            res = _decode_xfl_bitmap(self.xfl_reader.xfl, self.xfl_reader.document, element.get("libraryItemName"))
+            if res is None:
+                return {}, []
+            mime, b64, w, h = res
+            defs = {}
+            img_el = ET.Element("image", {
+                HREF: f"data:{mime};base64,{b64}",
+                "width": str(w),
+                "height": str(h),
+            })
+            body = [img_el]
         elif element.tag.endswith("DOMGroup"):
             # The last child of a <DOMGroup> is always <members>
             children = element[-1]
@@ -314,7 +399,7 @@ class SvgRenderer:
         defs = {}
         body = []
 
-        fill_g, stroke_g, extra_defs = xfl_domshape_to_svg(domshape, inside_mask)
+        fill_g, stroke_g, extra_defs = xfl_domshape_to_svg(domshape, inside_mask, xfl_reader=self.xfl_reader)
         defs.update(extra_defs)
 
         if fill_g is not None:
@@ -324,8 +409,12 @@ class SvgRenderer:
 
             fill_use = ET.Element("use", {HREF: "#" + fill_id})
             if not inside_mask and not color_effect.is_identity():
-                defs[color_effect.id] = color_effect.to_svg()
-                fill_use.set("filter", f"url(#{color_effect.id})")
+                if (color_effect.r_mult == color_effect.g_mult == color_effect.b_mult == 1.0
+                    and color_effect.r_add == color_effect.g_add == color_effect.b_add == color_effect.a_add == 0):
+                    fill_use.set("opacity", str(color_effect.a_mult))
+                else:
+                    defs[color_effect.id] = color_effect.to_svg()
+                    fill_use.set("filter", f"url(#{color_effect.id})")
             body.append(fill_use)
 
         if stroke_g is not None:
@@ -367,5 +456,7 @@ class SvgRenderer:
             return (first_frame + frame_offset) % loop_length
         elif loop_type == "play once":
             return min(first_frame + frame_offset, last_frame)
+        elif loop_type == "loop reverse":
+            return (first_frame - frame_offset) % loop_length
         else:
             raise Exception(f"Unknown loop type: {loop_type}")

@@ -7,7 +7,7 @@ from xfl2svg.shape.edge import xfl_edge_to_svg_path
 from xfl2svg.shape.style import parse_fill_style, parse_stroke_style
 
 
-def xfl_domshape_to_svg(domshape, mask=False):
+def xfl_domshape_to_svg(domshape, mask=False, xfl_reader=None):
     """Convert the XFL <DOMShape> element to SVG <path> elements.
 
     Args:
@@ -29,16 +29,17 @@ def xfl_domshape_to_svg(domshape, mask=False):
             # Set the fill to white so that the mask is fully transparent.
             fill_styles[index] = {"fill": "#FFFFFF", "stroke": "none"}
         else:
-            fill_style, fill_extra = parse_fill_style(style[0])
+            fill_style, fill_extra = parse_fill_style(style[0], xfl_reader=xfl_reader)
             fill_styles[index] = fill_style
             extra_defs.update(fill_extra)
 
     stroke_styles = {}
     for style in domshape.iterfind(".//{*}StrokeStyle"):
         # TODO: Figure out how strokes are supposed to behave in masks
-        if mask:
-            warnings.warn("Strokes in masks are not supported")
-        stroke_styles[style.get("index")] = parse_stroke_style(style[0])
+        st = parse_stroke_style(style[0])
+        if mask and "stroke" in st and st["stroke"] != "none":
+            st["stroke"] = "#FFFFFF"
+        stroke_styles[style.get("index")] = st
 
     filled_paths, stroked_paths = xfl_edge_to_svg_path(
         domshape.find("{*}edges"), fill_styles, stroke_styles
