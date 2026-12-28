@@ -7,7 +7,7 @@ from xfl2svg.shape.edge import xfl_edge_to_svg_path
 from xfl2svg.shape.style import parse_fill_style, parse_stroke_style
 
 
-def xfl_domshape_to_svg(domshape, mask=False):
+def xfl_domshape_to_svg(domshape, mask=False, xfl_reader=None):
     """Convert the XFL <DOMShape> element to SVG <path> elements.
 
     Args:
@@ -29,7 +29,7 @@ def xfl_domshape_to_svg(domshape, mask=False):
             # Set the fill to white so that the mask is fully transparent.
             fill_styles[index] = {"fill": "#FFFFFF", "stroke": "none"}
         else:
-            fill_style, fill_extra = parse_fill_style(style[0])
+            fill_style, fill_extra = parse_fill_style(style[0], xfl_reader=xfl_reader)
             fill_styles[index] = fill_style
             extra_defs.update(fill_extra)
 

@@ -29,7 +29,7 @@ def parse_solid_color(style):
     return style.get("color", "#000000"), style.get("alpha")
 
 
-def parse_fill_style(style):
+def parse_fill_style(style, xfl_reader=None):
     """Parse an XFL <FillStyle> element.
 
     Returns a tuple:
@@ -53,7 +53,7 @@ def parse_fill_style(style):
         import xfl2svg.svg_renderer as _sr
         from xfl2svg.util import get_matrix
         HREF = _sr.HREF
-        xr = getattr(_sr, "_ACTIVE_XFL_READER", None)
+        xr = xfl_reader
         bpath = style.get("bitmapPath")
         res = _sr._decode_xfl_bitmap(xr.xfl, xr.document, bpath) if (xr and bpath) else None
         if res is not None:

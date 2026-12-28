@@ -1,4 +1,3 @@
-_ACTIVE_XFL_READER = None
 
 import struct as _struct, zlib as _zlib, base64 as _b64
 
@@ -81,7 +80,6 @@ class SvgRenderer:
 
     def __init__(self, xfl_reader, TIMELINE_CACHE=8192):
         self.xfl_reader = xfl_reader
-        global _ACTIVE_XFL_READER; _ACTIVE_XFL_READER = xfl_reader
         # TODO: Don't use lru_cache on a method, as it creates a reference
         # cycle. This means SvgRenderer can only be cleaned up by GC.
         self._render_timeline = lru_cache(maxsize=TIMELINE_CACHE)(self._render_timeline)
@@ -401,7 +399,7 @@ class SvgRenderer:
         defs = {}
         body = []
 
-        fill_g, stroke_g, extra_defs = xfl_domshape_to_svg(domshape, inside_mask)
+        fill_g, stroke_g, extra_defs = xfl_domshape_to_svg(domshape, inside_mask, xfl_reader=self.xfl_reader)
         defs.update(extra_defs)
 
         if fill_g is not None:
